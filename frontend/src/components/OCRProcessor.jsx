@@ -2,12 +2,15 @@
 
 import { useState } from 'react';
 import axios from 'axios';
+import { exportToNotion, checkNotionConnection } from '../utils/notionExport';
 
 const OCRProcessor = ({ files, onProcessingComplete }) => {
   const [processingStatus, setProcessingStatus] = useState('idle');
   const [ocrResults, setOcrResults] = useState([]);
   const [currentFileIndex, setCurrentFileIndex] = useState(0);
   const [showRawText, setShowRawText] = useState(false);
+  const [exportStatus, setExportStatus] = useState('idle');
+  const [exportResults, setExportResults] = useState(null);
 
   const processFiles = async () => {
     if (!files || files.length === 0) return;
@@ -16,38 +19,23 @@ const OCRProcessor = ({ files, onProcessingComplete }) => {
     const results = [];
     
     try {
-      // Note: Currently we only have file metadata from upload
-      // For demonstration, we'll show mock results
-      // In a real implementation, you would either:
-      // 1. Process files during upload and store results
-      // 2. Store files temporarily and process them here
-      // 3. Modify the upload flow to handle processing immediately
-      
       for (let i = 0; i < files.length; i++) {
         setCurrentFileIndex(i);
         
-        // Simulate processing delay
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        
-        // Mock OCR result with realistic text cleanup examples
-        const mockResult = {
-          filename: files[i].original_filename,
-          raw_text: `--- Page 1 ---\nThis   is   sample   raw   OCR   text   with\n\n\n\nextra   spaces   and   multiple   newlines.\nIt   might   have   weird   spacing,punctuation   issues\nand   other   OCR   artifacts   that   need   cleaning.\n\n\n--- Page 2 ---\nMore   text   from   the   second   page.This\nsentence   has   no   space   after   period.And   this\none   too!What   about   question   marks?\n\n\nEnd   of   document.`,
-          cleaned_text: `This is sample raw OCR text with extra spaces and multiple newlines.\n\nIt might have weird spacing, punctuation issues and other OCR artifacts that need cleaning.\n\nMore text from the second page. This sentence has no space after period. And this one too! What about question marks?\n\nEnd of document.`,
-          raw_text_length: 387,
-          cleaned_text_length: 285,
-          has_text: true,
-          cleanup_stats: {
-            original_length: 387,
-            cleaned_length: 285,
-            characters_removed: 102,
-            original_lines: 12,
-            cleaned_lines: 6,
-            paragraphs_created: 4
-          }
-        };
-        
-        results.push(mockResult);
+        try {
+          // Process each file with the backend API
+          const result = await processFileWithAPI(files[i]);
+          results.push(result);
+        } catch (error) {
+          console.error(`Error processing file ${files[i].original_filename}:`, error);
+          // Add error result for failed files
+          results.push({
+            filename: files[i].original_filename,
+            error: error.message,
+            has_text: false,
+            needsTesseract: error.message.includes('Tesseract OCR not installed')
+          });
+        }
       }
       
       setOcrResults(results);
@@ -60,21 +48,50 @@ const OCRProcessor = ({ files, onProcessingComplete }) => {
     }
   };
 
-  const processFileWithAPI = async (file) => {
-    // This function would be used when we have actual file objects
-    const formData = new FormData();
-    formData.append('file', file);
+  const handleExportToNotion = async () => {
+    const successfulResults = ocrResults.filter(result => !result.error);
+    
+    if (successfulResults.length === 0) {
+      alert('No successful OCR results to export');
+      return;
+    }
+
+    setExportStatus('exporting');
     
     try {
-      const response = await axios.post('http://localhost:8000/api/process', formData, {
+      const results = await exportToNotion(successfulResults);
+      setExportResults(results);
+      setExportStatus('completed');
+      
+      if (results.success) {
+        alert(`Successfully exported ${results.successfulExports} of ${results.totalFiles} files to Notion!`);
+      } else {
+        alert(`Export failed: ${results.error}`);
+      }
+    } catch (error) {
+      console.error('Export failed:', error);
+      setExportStatus('error');
+      alert(`Export failed: ${error.message}`);
+    }
+  };
+
+  const processFileWithAPI = async (fileMetadata) => {
+    // Since we only have file metadata, we need to fetch the actual file
+    // This assumes the backend has stored the file and we can access it by file_id
+    try {
+      const response = await axios.post(`http://localhost:8000/api/convert`, 
+        new URLSearchParams({
+          'file_id': fileMetadata.file_id
+        }), {
         headers: {
-          'Content-Type': 'multipart/form-data',
+          'Content-Type': 'application/x-www-form-urlencoded',
         },
       });
       
+      console.log("Response:", response.data)
       return response.data;
     } catch (error) {
-      throw new Error(`Failed to process ${file.name}: ${error.message}`);
+      throw new Error(`Failed to process ${fileMetadata.original_filename}: ${error.message}`);
     }
   };
 
@@ -179,9 +196,52 @@ const OCRProcessor = ({ files, onProcessingComplete }) => {
         </div>
         
         <div className="export-section">
-          <button className="export-button">
-            Export All to Notion
+          <button 
+            className={`export-button ${exportStatus === 'exporting' ? 'exporting' : ''}`}
+            onClick={handleExportToNotion}
+            disabled={exportStatus === 'exporting'}
+          >
+            {exportStatus === 'exporting' 
+              ? 'Exporting to Notion...' 
+              : 'Export All to Notion'
+            }
           </button>
+          
+          {exportStatus === 'completed' && exportResults && (
+            <div className="export-results">
+              <p className="export-summary">
+                ✅ Exported {exportResults.successfulExports} of {exportResults.totalFiles} files successfully
+                {exportResults.failedExports > 0 && (
+                  <span className="failed-count"> ({exportResults.failedExports} failed)</span>
+                )}
+              </p>
+              
+              {exportResults.results && exportResults.results.length > 0 && (
+                <div className="export-details">
+                  {exportResults.results.map((result, index) => (
+                    <div key={index} className={`export-item ${result.success ? 'success' : 'error'}`}>
+                      <span className="filename">
+                        {result.success ? '✅' : '❌'} {result.filename}
+                      </span>
+                      {result.success && result.notionUrl && (
+                        <a 
+                          href={result.notionUrl} 
+                          target="_blank" 
+                          rel="noopener noreferrer"
+                          className="notion-link"
+                        >
+                          View in Notion
+                        </a>
+                      )}
+                      {!result.success && (
+                        <span className="error-message">{result.error}</span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     );

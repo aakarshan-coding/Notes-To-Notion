@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import axios from 'axios';
+import { exportToNotion, checkNotionConnection } from '../utils/notionExport';
 
 const PDFProcessor = ({ onProcessingComplete }) => {
   const [selectedFiles, setSelectedFiles] = useState([]);
@@ -10,6 +11,9 @@ const PDFProcessor = ({ onProcessingComplete }) => {
   const [currentFileIndex, setCurrentFileIndex] = useState(0);
   const [showRawText, setShowRawText] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
+  const [exportStatus, setExportStatus] = useState('idle'); // idle, exporting, completed, error
+  const [exportResults, setExportResults] = useState(null);
+  const [isNotionConnected, setIsNotionConnected] = useState(false);
 
   const handleFileChange = (e) => {
     if (e.target.files) {
@@ -61,6 +65,7 @@ const PDFProcessor = ({ onProcessingComplete }) => {
             },
           });
           
+
           results.push({
             ...response.data,
             originalFile: file.name
@@ -103,6 +108,35 @@ const PDFProcessor = ({ onProcessingComplete }) => {
     setOcrResults([]);
     setProcessingStatus('idle');
     setCurrentFileIndex(0);
+    setExportStatus('idle');
+    setExportResults(null);
+  };
+
+  const handleExportToNotion = async () => {
+    const successfulResults = ocrResults.filter(result => !result.error);
+    
+    if (successfulResults.length === 0) {
+      alert('No successful OCR results to export');
+      return;
+    }
+
+    setExportStatus('exporting');
+    
+    try {
+      const results = await exportToNotion(successfulResults);
+      setExportResults(results);
+      setExportStatus('completed');
+      
+      if (results.success) {
+        alert(`Successfully exported ${results.successfulExports} of ${results.totalFiles} files to Notion!`);
+      } else {
+        alert(`Export failed: ${results.error}`);
+      }
+    } catch (error) {
+      console.error('Export failed:', error);
+      setExportStatus('error');
+      alert(`Export failed: ${error.message}`);
+    }
   };
 
   if (processingStatus === 'idle') {
@@ -261,7 +295,7 @@ const PDFProcessor = ({ onProcessingComplete }) => {
             ))}
           </div>
         )}
-
+        {console.log(successfulResults)}
         {successfulResults.length > 0 && (
           <div className="results-container">
             {successfulResults.map((result, index) => (
@@ -301,9 +335,52 @@ const PDFProcessor = ({ onProcessingComplete }) => {
         
         {successfulResults.length > 0 && (
           <div className="export-section">
-            <button className="export-button">
-              Export {successfulResults.length} file(s) to Notion
+            <button 
+              className={`export-button ${exportStatus === 'exporting' ? 'exporting' : ''}`}
+              onClick={handleExportToNotion}
+              disabled={exportStatus === 'exporting'}
+            >
+              {exportStatus === 'exporting' 
+                ? 'Exporting to Notion...' 
+                : `Export ${successfulResults.length} file(s) to Notion`
+              }
             </button>
+            
+            {exportStatus === 'completed' && exportResults && (
+              <div className="export-results">
+                <p className="export-summary">
+                  ✅ Exported {exportResults.successfulExports} of {exportResults.totalFiles} files successfully
+                  {exportResults.failedExports > 0 && (
+                    <span className="failed-count"> ({exportResults.failedExports} failed)</span>
+                  )}
+                </p>
+                
+                {exportResults.results && exportResults.results.length > 0 && (
+                  <div className="export-details">
+                    {exportResults.results.map((result, index) => (
+                      <div key={index} className={`export-item ${result.success ? 'success' : 'error'}`}>
+                        <span className="filename">
+                          {result.success ? '✅' : '❌'} {result.filename}
+                        </span>
+                        {result.success && result.notionUrl && (
+                          <a 
+                            href={result.notionUrl} 
+                            target="_blank" 
+                            rel="noopener noreferrer"
+                            className="notion-link"
+                          >
+                            View in Notion
+                          </a>
+                        )}
+                        {!result.success && (
+                          <span className="error-message">{result.error}</span>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         )}
       </div>

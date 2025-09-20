@@ -5,6 +5,7 @@ import FileUpload from '../components/FileUpload';
 import ConversionStatus from '../components/ConversionStatus';
 import OCRProcessor from '../components/OCRProcessor';
 import PDFProcessor from '../components/PDFProcessor';
+import { checkNotionConnection, connectToNotion, handleNotionCallback } from '../utils/notionExport';
 
 export default function Home() {
 
@@ -16,15 +17,8 @@ export default function Home() {
   const [useDirectProcessing, setUseDirectProcessing] = useState(true);
 
   useEffect(() => {
-    // Check if user returned from Notion authorization
-    const urlParams = new URLSearchParams(window.location.search);
-    const authCode = urlParams.get('code');
-    
-    if (authCode) {
-      setIsNotionConnected(true);
-      // Clean up URL by removing the code parameter
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
+    // Check existing connection status
+    checkNotionConnection().then(setIsNotionConnected);
   }, []);
 
   return (
@@ -38,7 +32,7 @@ export default function Home() {
         <button 
           onClick={() => {
             if (!isNotionConnected) {
-              window.location.href = 'https://api.notion.com/v1/oauth/authorize?client_id=26ed872b-594c-801e-917e-003745953c47&response_type=code&owner=user&redirect_uri=http%3A%2F%2Flocalhost%3A3000%2F';
+              connectToNotion();
             }
           }}
           className={`notion-connect-button ${isNotionConnected ? 'connected' : ''}`}
